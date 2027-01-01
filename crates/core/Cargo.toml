@@ -1,0 +1,22 @@
+[package]
+name = "adam-tui-core"
+description = "What the terminal app knows: places, chats, logins. No input or output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[package.metadata.hexagonal]
+ring = "ports"
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+futures-core.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
