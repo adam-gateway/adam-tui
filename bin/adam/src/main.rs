@@ -11,6 +11,7 @@ mod ui;
 
 use crate::args::{Cli, Command};
 use adam_tui_core::{Fault, Login, Logins, Target};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[tokio::main]
@@ -58,7 +59,7 @@ async fn start(cli: Cli) -> Result<(), Fault> {
     if let (Some(token), Some(name)) = (token, &logins.current) {
         vault.give(name, token);
     }
-    let folder = std::env::current_dir().and_then(|f| f.canonicalize()).map_err(Fault::new)?;
+    let folder = plain(std::env::current_dir().and_then(|f| f.canonicalize()).map_err(Fault::new)?);
     let branch = run::branch(&folder);
     let mut app = app::App::new(folder.clone(), branch, disk.settings(), logins, disk.chats());
     if last {
@@ -70,4 +71,22 @@ async fn start(cli: Cli) -> Result<(), Fault> {
     }
     let first = (!message.is_empty()).then(|| message.join(" "));
     run::Outside::new(disk, vault, folder, keep).screen(app, first).await
+}
+
+/// Windows writes a full path as `\\?\C:\x`. Many programs there only take `C:\x`.
+fn plain(path: PathBuf) -> PathBuf {
+    let short = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':'));
+    short.map(PathBuf::from).unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_of_windows_is_shown_as_people_write_it() {
+        for (given, shown) in [(r"\\?\C:\me\x", r"C:\me\x"), (r"\\?\UNC\box\x", r"\\?\UNC\box\x"), ("/home/me", "/home/me")] {
+            assert_eq!(plain(given.into()), PathBuf::from(shown));
+        }
+    }
 }

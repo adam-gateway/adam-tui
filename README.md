@@ -4,11 +4,22 @@ Adam in the terminal: on this computer, or on your servers. The program is calle
 
 It is separate from [Adam](https://github.com/adam-gateway/adam-rs). On this computer it runs Adam's engine inside itself. To a server it speaks A2A, so any Adam works.
 
-## Start
+## Install
+
+On Linux and macOS. `<name>` is `linux-x64`, `linux-arm64`, `macos-arm64` (M1 and newer) or `macos-x64`:
 
 ```sh
-cargo run --release -p adam-tui   # needs Rust 1.96
+curl -fL https://github.com/adam-gateway/adam-tui/releases/latest/download/adam-<name>.tar.gz | tar -xz adam
+./adam
 ```
+
+On Windows, unpack `adam-windows-x64.zip` from the [latest release](https://github.com/adam-gateway/adam-tui/releases/latest) and run `adam.exe` in Windows Terminal.
+
+The programs carry no certificate of Apple or Microsoft. Windows warns at the first start. macOS refuses a copy that a browser downloaded: use the command above, or run `xattr -d com.apple.quarantine adam`.
+
+From source: `cargo run --release -p adam-tui` (Rust 1.96 or newer).
+
+## Start
 
 The first start asks where your models come from. Then type what you want. `/` lists the commands, `@` names a file, `tab` changes the mode:
 
@@ -47,6 +58,10 @@ Settings, keys and chats lie in your user folders, or all in `ADAM_HOME`. Keys a
 - On a server, a helper shows as one step, without its own steps.
 - A question that asks for a file is answered in words.
 - No undo.
+
+## Release
+
+Raise `version` in `Cargo.toml`. After the merge, `release.yml` tests and builds that version for every system and publishes it. `SHA256SUMS` is signed, and the head of `release.yml` shows how to check it.
 
 ## Layout
 
