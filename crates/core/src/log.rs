@@ -1,6 +1,7 @@
 //! What happened in a chat, built from events. The same event twice changes nothing, so a place may repeat itself after a
 //! broken line.
 use crate::{Approval, Event, Mode, Step, StepState, clean};
+use adam_questions::QuestionSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -17,6 +18,8 @@ pub enum Entry {
         text: String,
     },
     Step(Step),
+    /// What Adam asked with choices, and what the person answered.
+    Asked(Vec<(String, String)>),
     /// A line about the work itself; `bad` when something went wrong.
     Note {
         text: String,
@@ -34,6 +37,7 @@ pub enum Waits {
     Adam,
     Yes(Approval),
     Words,
+    Asks(QuestionSet),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -54,6 +58,19 @@ impl Log {
         self.entries.push(Entry::You(clean(text)));
         self.waits = Waits::Adam;
         self.ended = None;
+    }
+
+    /// The person answered a question set: Adam goes on.
+    pub fn chose(&mut self, rows: Vec<(String, String)>) {
+        self.entries.push(Entry::Asked(rows.into_iter().map(|(q, a)| (clean(&q), clean(&a))).collect()));
+        self.waits = Waits::Adam;
+    }
+
+    /// The answer did not arrive: it is asked again.
+    pub fn not_chosen(&mut self) {
+        if let Some(Entry::Asked(_)) = self.entries.last() {
+            self.entries.pop();
+        }
     }
 
     pub fn note(&mut self, text: impl Into<String>, bad: bool) {
@@ -128,6 +145,7 @@ impl Log {
                 self.said(None, &text);
                 self.rest(Waits::Words, None);
             }
+            Event::Asks(set) => self.rest(Waits::Asks(set), None),
             Event::Done(text) => {
                 self.said(None, &text);
                 self.rest(Waits::You, Some(true));

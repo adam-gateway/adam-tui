@@ -1,4 +1,5 @@
 //! A place where Adam works: this computer, or a server.
+use adam_questions::{Answers, QuestionSet, Spec};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -130,6 +131,8 @@ pub enum Event {
     Asked(Approval),
     /// It asks something in words. The last event.
     Question(String),
+    /// It asks with choices. The last event.
+    Asks(QuestionSet),
     /// The last event.
     Done(String),
     /// The last event.
@@ -139,8 +142,23 @@ pub enum Event {
 }
 
 impl Event {
+    /// A question set as the person can answer it here: with the card, or in words when it wants a file.
+    pub fn asks(set: QuestionSet) -> Self {
+        if !set.questions.is_empty() && !set.questions.iter().any(|q| matches!(q.spec, Spec::File { .. })) {
+            return Self::Asks(set);
+        }
+        let mut text = set.intro.unwrap_or_default();
+        for (i, q) in set.questions.iter().enumerate() {
+            text += &format!("\n{}. {}", i + 1, q.prompt);
+            for o in q.options() {
+                text += &format!("\n   - {}", o.label);
+            }
+        }
+        Self::Question(text.trim().into())
+    }
+
     pub fn is_last(&self) -> bool {
-        matches!(self, Self::Asked(_) | Self::Question(_) | Self::Done(_) | Self::Failed(_) | Self::Stopped)
+        matches!(self, Self::Asked(_) | Self::Question(_) | Self::Asks(_) | Self::Done(_) | Self::Failed(_) | Self::Stopped)
     }
 }
 
@@ -175,6 +193,8 @@ pub trait Place: Send + Sync {
     async fn answer(&self, chat: &str, run: &str, call: &str, answer: Answer) -> Result<Events, Fault>;
     /// Answers a question in words. The run goes on.
     async fn reply(&self, chat: &str, run: &str, text: &str) -> Result<Events, Fault>;
+    /// Answers a question set. The run goes on.
+    async fn choose(&self, chat: &str, run: &str, answers: Answers) -> Result<Events, Fault>;
     async fn stop(&self, run: &str) -> Result<(), Fault>;
     async fn close(&self);
 }

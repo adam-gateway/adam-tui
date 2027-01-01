@@ -18,6 +18,8 @@ The first start asks where your models come from. Then type what you want. `/` l
 | Plan | Reads, and changes nothing |
 | Auto | Changes files, asks before commands |
 
+When Adam needs to know something, a card shows its choices: pick one with its number, tick several with space, or type your own answer. `esc` says "not now".
+
 Every step is saved. Close the window while Adam works, and `adam -c` goes on with the last chat.
 
 ## Logins
@@ -41,6 +43,7 @@ Settings, keys and chats lie in your user folders, or all in `ADAM_HOME`. Keys a
 
 - One window per folder at a time, for Adam on this computer.
 - On a server, a helper shows as one step, without its own steps.
+- A question that asks for a file is answered in words.
 - No undo.
 
 ## Layout

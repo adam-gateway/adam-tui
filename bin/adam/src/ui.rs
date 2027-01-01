@@ -1,9 +1,10 @@
 //! Every screen is a function of the app and the clock, so a test can draw it and read it.
 use crate::app::{App, At, Chat, Flow, Over, Row};
+use crate::ask::{self, Card};
 use crate::auth::opens;
 use crate::pip::{self, Kind, Mood};
 use crate::theme::Theme;
-use adam_tui_core::{Account, Entry, Login, Mode, Step, StepState, Waits, clean, diff, line, shown_by_diff};
+use adam_tui_core::{Account, Entry, Login, Mode, QuestionSet, Spec, Step, StepState, Waits, clean, diff, line, shown_by_diff};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -333,6 +334,7 @@ fn verb(step: &Step) -> (String, String) {
         Some("execute" | "test") => ("Run", words(&["command"])),
         Some("fetch" | "web") => ("Fetch", words(&["url", "query"])),
         Some("git") => ("Git", words(&["command"])),
+        Some("think") if step.label == "Ask you" => ("Ask", None),
         Some("think") => ("Plan", None),
         _ => match tool {
             "read_file" | "read_files" => ("Read", path()),
@@ -455,6 +457,8 @@ impl List<'_> {
             let out = clean(out);
             let rows: Vec<String> = answered(&out).trim_end().split('\n').map(str::to_owned).collect();
             let skip = if self.all { 0 } else { rows.len().saturating_sub(OUT_ROWS) };
+            // A line that says one line is missing takes the place of that line.
+            let skip = if skip == 1 { 0 } else { skip };
             if skip > 0 {
                 self.rail(self.t.line2, format!("         … {skip} more lines, ctrl+e shows all"));
             }
@@ -466,7 +470,7 @@ impl List<'_> {
     fn change(&mut self, input: &serde_json::Map<String, serde_json::Value>, waits: bool) {
         let rows = diff(input);
         // The person says yes to all of it, so all of it is there to scroll through.
-        let most = if self.all || waits { rows.len() } else { DIFF_ROWS };
+        let most = if self.all || waits || rows.len() == DIFF_ROWS + 1 { rows.len() } else { DIFF_ROWS };
         for (sign, text) in rows.iter().take(most) {
             let (bg, c, shown) = match sign {
                 '+' => (Some(self.t.add), self.t.accent, "+"),
@@ -525,6 +529,20 @@ impl List<'_> {
                 Entry::Thought { text, .. } => self.thought(text, i + 1 == log.entries.len() && log.waits == Waits::Adam),
                 // How the engine talks to itself. It only matters when it fails.
                 Entry::Step(step) if step.state != StepState::Failed && ["Load a group of tools", "Read subagent report"].contains(&step.label.as_str()) => {}
+                // The card shows the questions. A set that Adam got wrong is its own business: it asks again.
+                Entry::Step(step) if step.label == "Ask you" && !self.all => {}
+                Entry::Asked(rows) => {
+                    for (q, a) in rows {
+                        let (mark, q) = (self.s(self.t.accent, " ? "), cut(&line(q), self.w.saturating_sub(6)));
+                        let q = self.s(self.t.ink2, q);
+                        self.push(vec![mark, q]);
+                        for (i, row) in wrap(a, self.w.saturating_sub(8)).into_iter().enumerate() {
+                            let mark = self.s(self.t.accent, if i == 0 { "   › " } else { "     " });
+                            let row = self.strong(row);
+                            self.push(vec![mark, row]);
+                        }
+                    }
+                }
                 Entry::Step(step) if step.parent.is_none() || step.state == StepState::Waiting => {
                     self.step(step, if step.helper { inside(&step.id) } else { 0 })
                 }
@@ -598,6 +616,7 @@ fn phase(app: &App, chat: &Chat) -> (String, Mood) {
     }
     match &chat.log.waits {
         Waits::Yes(_) => (String::new(), Mood::Ask),
+        Waits::Asks(_) => (String::new(), Mood::Ask),
         Waits::Words => ("Adam asks you something.".into(), Mood::Ask),
         Waits::You => match chat.log.ended {
             Some(true) => {
@@ -700,6 +719,114 @@ fn card(u: &mut Ui, r: Rect, chat: &Chat) {
     }
 }
 
+/// The rows of a question, and the one that is marked.
+fn question(u: &Ui, set: &QuestionSet, card: &Card, room: usize) -> (Vec<Line<'static>>, usize) {
+    let (q, draft) = (&set.questions[card.at], &card.drafts[card.at]);
+    let (ink, dim, mark) = (u.ink(), u.dim(), Style::new().bg(u.t.accent).fg(u.t.on_accent).add_modifier(Modifier::BOLD));
+    let mut out: Vec<Line> = vec![];
+    let words = |out: &mut Vec<Line>, text: &str, pad: usize, st: Style| {
+        for row in wrap(clean(text).trim(), room.saturating_sub(pad).min(88)) {
+            out.push(Line::styled(format!("{:pad$}{}", "", row.replace("**", "").replace('`', "")), st));
+        }
+    };
+    if card.at == 0
+        && let Some(intro) = &set.intro
+    {
+        words(&mut out, intro, 0, dim);
+    }
+    words(&mut out, &q.prompt, 0, u.bold());
+    if let Some(about) = &q.description {
+        words(&mut out, about, 0, dim);
+    }
+    out.push(Line::default());
+    let several = matches!(q.spec, Spec::Multiple { .. });
+    let mut marked = 0;
+    for (i, row) in ask::rows(q).into_iter().enumerate() {
+        let on = i == draft.row;
+        if on {
+            marked = out.len();
+        }
+        match row {
+            ask::Row::Option(n) => {
+                let o = &q.options()[n];
+                let sign = match (several, draft.ticked.contains(&n)) {
+                    (true, true) => "☑ ",
+                    (true, false) => "☐ ",
+                    _ => "",
+                };
+                let key = if n < 9 { (n + 1).to_string() } else { " ".into() };
+                let liked = if o.recommended { " ★" } else { "" };
+                for (j, part) in wrap(&line(&o.label), room.saturating_sub(9)).into_iter().enumerate() {
+                    let text = if j == 0 { format!(" {key}  {sign}{part}{liked} ") } else { format!("    {part} ") };
+                    out.push(Line::from(Span::styled(text, if on { mark } else { ink })));
+                }
+                if let Some(about) = &o.description {
+                    words(&mut out, about, 4, dim);
+                }
+                for row in o.code.iter().flat_map(|c| c.lines()) {
+                    out.push(Line::styled(format!("    {}", cut(&clean(row).replace('\t', "  "), room - 4)), u.acc()));
+                }
+            }
+            ask::Row::Skip => out.push(Line::from(Span::styled(" –  Skip this one ", if on { mark } else { dim }))),
+            ask::Row::Own => {
+                let hint = match &q.spec {
+                    Spec::Number { unit, .. } => unit.as_ref().map_or("A number".into(), |u| format!("A number, in {}", line(u))),
+                    Spec::Date { .. } => "A day, such as 2027-01-31".into(),
+                    Spec::Text { .. } => "Your answer".into(),
+                    _ => "Something else".into(),
+                };
+                let optional = if q.options().is_empty() && !q.required { ", or nothing to skip" } else { "" };
+                let pen = if on { u.acc().add_modifier(Modifier::BOLD) } else { dim };
+                if draft.text.is_empty() {
+                    out.push(Line::from(vec![Span::styled(" ›  ", pen), Span::styled(format!("{hint}{optional}"), dim)]));
+                    continue;
+                }
+                let rows = wrap_code_lines(&draft.text, room.saturating_sub(6));
+                let last = rows.len() - 1;
+                for (j, part) in rows.into_iter().enumerate() {
+                    let mut spans = vec![Span::styled(if j == 0 { " ›  " } else { "    " }, pen), Span::styled(part, ink)];
+                    if on && j == last {
+                        spans.push(Span::styled(" ", mark));
+                        marked = out.len();
+                    }
+                    out.push(Line::from(spans));
+                }
+            }
+        }
+    }
+    (out, marked)
+}
+
+fn wrap_code_lines(text: &str, room: usize) -> Vec<String> {
+    text.split('\n').flat_map(|row| wrap_code(row, room)).collect()
+}
+
+fn questions(u: &mut Ui, r: Rect, set: &QuestionSet, card: &Card) {
+    u.frame(r, u.t.warn);
+    let mut head = set.title.as_deref().map(line).unwrap_or_default();
+    if set.questions.len() > 1 {
+        head += &format!("{}{}/{}", if head.is_empty() { "" } else { "  " }, card.at + 1, set.questions.len());
+    }
+    if !head.is_empty() {
+        u.put(r.x + 2, r.y, &cut(&format!(" {head} "), r.width as usize - 4), u.fg(u.t.warn));
+    }
+    let (rows, marked) = question(u, set, card, r.width as usize - 4);
+    let fits = r.height as usize - 2;
+    // The marked row stays in sight, with what belongs to it.
+    let skip = (marked + 3).saturating_sub(fits).min(rows.len().saturating_sub(fits));
+    let more = rows.len() > skip + fits;
+    u.lines(Rect::new(r.x + 2, r.y + 1, r.width - 4, fits as u16), rows.into_iter().skip(skip).take(fits).map(|line| L { line, bg: None, inset: 0 }).collect());
+    if skip > 0 {
+        u.put(r.right() - 3, r.y, "↑", u.dim());
+    }
+    if more {
+        u.put(r.right() - 3, r.bottom() - 1, "↓", u.dim());
+    }
+    if let Some(wrong) = &card.wrong {
+        u.put(r.x + 2, r.bottom() - 1, &cut(&format!(" {wrong} "), r.width as usize - 6), u.fg(u.t.warn).add_modifier(Modifier::BOLD));
+    }
+}
+
 fn is_flat(width: u16, answers: &[(char, String)]) -> bool {
     answers.iter().map(|a| w(&a.1) + 7).sum::<u16>() + 6 < width
 }
@@ -754,7 +881,7 @@ fn rows(u: &Ui) -> (&'static str, Vec<Shown>) {
         Over::Chats => {
             let row = |c: &&Chat| {
                 let (mark, state) = match (&c.log.waits, c.log.ended) {
-                    (Waits::Yes(_) | Waits::Words, _) => ("?", "waits for you"),
+                    (Waits::Yes(_) | Waits::Words | Waits::Asks(_), _) => ("?", "waits for you"),
                     (Waits::Adam, _) if c.live => (SPIN[(app.now / 120) as usize % 4], "at work"),
                     (Waits::Adam, _) => ("z", "asleep, its steps are saved"),
                     (_, Some(false)) => ("×", "did not work"),
@@ -974,9 +1101,13 @@ fn home(u: &mut Ui) {
 fn chat(u: &mut Ui, chat: &Chat) {
     let app = u.app;
     let asking = app.asking();
+    let set = app.card();
     let (typed, ..) = u.typed(u.w as usize - 11);
     let high = if asking {
         if is_flat(u.w, &app.answers()) { 5 } else { 4 + app.answers().len() as u16 }
+    } else if let Some((_, set, card)) = &set {
+        let rows = question(u, set, card, u.w as usize - 8).0.len() as u16;
+        (rows + 2).min((u.h * 2 / 3).max(6))
     } else {
         (typed.len() as u16).clamp(1, (u.h / 3).max(1)) + 4
     };
@@ -996,6 +1127,8 @@ fn chat(u: &mut Ui, chat: &Chat) {
     let r = Rect::new(2, iy, u.w - 4, high);
     if asking {
         card(u, r, chat);
+    } else if let Some((_, set, card)) = &set {
+        questions(u, r, set, card);
     } else {
         let hint = match chat.log.waits {
             _ if app.instead => "What would you rather have? Enter alone just says no",
@@ -1028,6 +1161,20 @@ fn chat(u: &mut Ui, chat: &Chat) {
     let room = if roomy { (x - 4).max(0) as usize } else { u.w as usize - 6 };
     if asking {
         u.keys(3, y, (3 + room) as u16, &[("tab", "choose"), ("enter", "answer"), ("↑↓", "scroll")]);
+    } else if let Some((_, set, card)) = &set {
+        let q = &set.questions[card.at];
+        let mut keys = vec![("enter", if card.at + 1 < set.questions.len() { "next" } else { "answer" })];
+        if !q.options().is_empty() {
+            keys.insert(0, ("↑↓", "choose"));
+        }
+        if matches!(q.spec, Spec::Multiple { .. }) {
+            keys.insert(1, ("space", "tick"));
+        }
+        if card.at > 0 {
+            keys.push(("←", "back"));
+        }
+        keys.push(("esc", "not now"));
+        u.keys(3, y, (3 + room) as u16, &keys);
     } else if at_work {
         let time = format!("{}s", app.now.saturating_sub(chat.since) / 1000 + 1);
         let text = cut(&text, room.saturating_sub(time.len() + 14));
@@ -1111,6 +1258,34 @@ mod tests {
         let mut app = App::new("/tmp".into(), None, Default::default(), logins, vec![chat]);
         app.open = Some("c".into());
         app
+    }
+
+    #[test]
+    fn a_question_shows_its_choices_and_no_raw_step() {
+        let mut app = waiting("x", serde_json::json!({}));
+        app.chats[0].log = Log::default();
+        app.chats[0].log.you("go");
+        let input = serde_json::json!({"questions": [{"kind": "single"}]}).as_object().cloned();
+        let step = Step {
+            id: "tool:1".into(),
+            parent: None,
+            helper: false,
+            label: "Ask you".into(),
+            state: StepState::Waiting,
+            icon: Some("think".into()),
+            detail: None,
+            input,
+            output: None,
+        };
+        app.chats[0].log.apply(Event::Step(step));
+        app.chats[0].log.apply(Event::Asks(crate::ask::tests::set()));
+        for (w, h) in [(110, 36), (40, 14)] {
+            let seen = screen(&app, w, h);
+            for words in ["Storage  1/3", "Which database?", "1  Postgres", "2  SQLite ★", "Something else"] {
+                assert!(seen.contains(words), "{words} at {w}x{h}:\n{seen}");
+            }
+            assert!(!seen.contains("kind"), "{seen}");
+        }
     }
 
     #[test]
