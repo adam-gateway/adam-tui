@@ -9,7 +9,7 @@ It is separate from [Adam](https://github.com/adam-gateway/adam-rs). On this com
 On Linux and macOS. `<name>` is `linux-x64`, `linux-arm64`, `macos-arm64` (M1 and newer) or `macos-x64`:
 
 ```sh
-curl -fL https://github.com/adam-gateway/adam-tui/releases/latest/download/adam-<name>.tar.gz | tar -xz adam
+curl -fL https://github.com/adam-gateway/adam-tui/releases/latest/download/adam-<name>.tar.gz | tar -xz ./adam
 ./adam
 ```
 
