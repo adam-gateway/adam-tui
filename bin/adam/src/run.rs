@@ -1,5 +1,6 @@
 //! The outside of the app: the screen, the keys, the places, the disk. It does what the app says and tells it what happened.
 use crate::app::{App, Do, Msg};
+use crate::args::Own;
 use crate::disk::{Disk, FileVault};
 use crate::ui;
 use adam_tui_core::{Account, Events, Fault, Login, LoginKind, Model, Place, Vault as _, checked_url};
@@ -348,13 +349,11 @@ pub fn branch(folder: &Path) -> Option<String> {
     Some(adam_tui_core::line(head.strip_prefix("ref: refs/heads/").unwrap_or(head.get(..7)?)))
 }
 
-/// The login the environment names, for scripts.
-pub fn from_env(vault: &FileVault) -> Result<Option<Login>, Fault> {
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let Some(url) = env("MODEL_BASE_URL") else { return Ok(None) };
-    let key = env("MODEL_API_KEY");
-    let login = crate::auth::own(&url, env("MODEL"), key.is_some())?;
-    if let Some(key) = key {
+/// The login for the model that the command line or the environment names.
+pub fn own_login(own: Own, vault: &FileVault) -> Result<Option<Login>, Fault> {
+    let Some(url) = own.model_base_url else { return Ok(None) };
+    let login = crate::auth::own(&url, own.model, own.model_api_key.is_some())?;
+    if let Some(key) = own.model_api_key {
         vault.give(&login.name, key);
     }
     Ok(Some(login))

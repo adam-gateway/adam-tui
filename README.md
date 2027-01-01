@@ -35,6 +35,8 @@ adam auth switch <name>
 adam auth logout <name>
 ```
 
+`adam --help` and `adam auth login --help` show every option. Each variable below has an option too.
+
 For scripts: `ADAM_LOGIN` picks a login, `ADAM_TOKEN` gives its token, and `MODEL_BASE_URL`, `MODEL` and `MODEL_API_KEY` name a model of your own. None of them is saved.
 
 Settings, keys and chats lie in your user folders, or all in `ADAM_HOME`. Keys are in a file that only you can read.

@@ -1,81 +1,26 @@
 //! `adam auth …`: the logins, from the command line.
+use crate::args::{Auth, Own, SignIn};
 use crate::disk::Disk;
 use adam_tui_core::{Account, Fault, Login, LoginKind, Logins, Target, Tokens, Vault as _, Wire, checked_url, line};
 use adam_tui_server::{Door, Found};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};
 
-pub const USAGE: &str = "\
-Usage: adam auth <command>
-
-  login                 Sign in to Another
-  login <name>          Sign in again to a login you have
-  login <address>       Add a server: an Adam, or a model server
-  login none            Use no account: your own model, on this computer
-  list                  Show your logins
-  switch <name>         Make a login the current one
-  logout [name]         Forget a login on this computer
-
-Options of login:
-  --name <name>         What you call the login
-  --model <model>       The model that answers
-  --token-stdin         Read the token or key from standard input
-  --issuer <address>    The server to sign in at, when the server does not name it
-  --client-id <id>      The name this app has there
-";
-
-#[derive(Default)]
-struct Options {
-    words: Vec<String>,
-    name: Option<String>,
-    model: Option<String>,
-    issuer: Option<String>,
-    client: Option<String>,
-    stdin: bool,
-}
-
-fn parse(args: &[String]) -> Result<Options, Fault> {
-    let mut out = Options::default();
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let mut value = || args.next().cloned().ok_or_else(|| Fault::Failed(format!("{arg} needs a value.")));
-        match arg.as_str() {
-            "--name" => out.name = Some(value()?),
-            "--model" => out.model = Some(value()?),
-            "--issuer" => out.issuer = Some(value()?),
-            "--client-id" => out.client = Some(value()?),
-            "--token-stdin" => out.stdin = true,
-            other if other.starts_with('-') => return Err(Fault::Failed(format!("There is no option {other}."))),
-            word => out.words.push(word.into()),
-        }
-    }
-    Ok(out)
-}
-
-pub async fn run(args: &[String]) -> Result<(), Fault> {
-    let Some((command, rest)) = args.split_first() else {
-        print!("{USAGE}");
-        return Ok(());
-    };
-    let options = parse(rest)?;
-    let disk = Disk::open()?;
+pub async fn run(what: Auth, home: Option<OsString>, mine: Own) -> Result<(), Fault> {
+    let disk = Disk::open(home)?;
     let mut logins = disk.logins()?;
-    let word = options.words.first().map(String::as_str);
-    if options.words.len() > 1 {
-        return Err(Fault::Failed("That is one word too many. See adam auth --help.".into()));
-    }
-    match command.as_str() {
-        "login" => login(&disk, &mut logins, word, &options).await,
-        "list" | "ls" => list(&disk, &logins),
-        "switch" | "use" => {
-            let name = word.ok_or_else(|| Fault::Failed("Say which: adam auth switch <name>".into()))?;
-            logins.switch(name)?;
+    match what {
+        Auth::Login(options) => login(&disk, &mut logins, &options, mine).await,
+        Auth::List => list(&disk, &logins),
+        Auth::Switch { name } => {
+            logins.switch(&name)?;
             disk.save_logins(&logins)?;
             println!("● {name} is now your current login.");
             Ok(())
         }
-        "logout" => {
-            let name = word.map(str::to_owned).or_else(|| logins.current.clone()).ok_or_else(|| Fault::Failed("You are not signed in.".into()))?;
+        Auth::Logout { name } => {
+            let name = name.or_else(|| logins.current.clone()).ok_or_else(|| Fault::Failed("You are not signed in.".into()))?;
             logins.remove(&name).ok_or_else(|| Fault::Failed(format!("There is no login with the name {name}.")))?;
             disk.vault().put(&name, None)?;
             disk.save_logins(&logins)?;
@@ -86,11 +31,6 @@ pub async fn run(args: &[String]) -> Result<(), Fault> {
             }
             Ok(())
         }
-        "help" | "--help" | "-h" => {
-            print!("{USAGE}");
-            Ok(())
-        }
-        other => Err(Fault::Failed(format!("There is no command {other}. See adam auth --help."))),
     }
 }
 
@@ -118,18 +58,18 @@ fn list(disk: &Disk, logins: &Logins) -> Result<(), Fault> {
     Ok(())
 }
 
-async fn login(disk: &Disk, logins: &mut Logins, word: Option<&str>, options: &Options) -> Result<(), Fault> {
+async fn login(disk: &Disk, logins: &mut Logins, options: &SignIn, mine: Own) -> Result<(), Fault> {
     if let Some(name) = &options.name {
         Logins::check_name(name)?;
     }
-    let target = logins.target(word)?;
+    let target = logins.target(options.to.as_deref())?;
     let mut login = match target {
         Target::Another => Login::another(),
         Target::Saved(login) => login,
-        Target::None => own_model(options).await?,
+        Target::None => own_model(options, mine).await?,
         Target::New(url) => {
             println!("  Looking at {}…", url.host_str().unwrap_or("the server"));
-            let found = Door::look(&url, options.issuer.as_deref(), options.client.as_deref()).await?;
+            let found = Door::look(&url, options.issuer.as_deref(), options.client_id.as_deref()).await?;
             let name = logins.name_for(&url);
             as_login(found, name)
         }
@@ -140,7 +80,7 @@ async fn login(disk: &Disk, logins: &mut Logins, word: Option<&str>, options: &O
     if let (Some(pick), LoginKind::Models { model, .. }) = (&options.model, &mut login.kind) {
         *model = Some(pick.clone());
     }
-    let tokens = match (&login.account, options.stdin) {
+    let tokens = match (&login.account, options.token_stdin) {
         (_, true) => Some(key(read_stdin()?)),
         (Account::Open, _) => None,
         (Account::Token, _) => {
@@ -157,7 +97,7 @@ async fn login(disk: &Disk, logins: &mut Logins, word: Option<&str>, options: &O
             Some(tokens?)
         }
     };
-    if options.stdin {
+    if options.token_stdin {
         login.account = Account::Token;
     }
     if tokens.is_none() {
@@ -189,9 +129,8 @@ pub fn own(url: &str, model: Option<String>, key: bool) -> Result<Login, Fault> 
     Ok(Login { name: "none".into(), url: url.as_str().trim_end_matches('/').into(), kind: LoginKind::Models { wire: Wire::Chat, model }, account })
 }
 
-async fn own_model(options: &Options) -> Result<Login, Fault> {
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let address = match env("MODEL_BASE_URL") {
+async fn own_model(options: &SignIn, mine: Own) -> Result<Login, Fault> {
+    let address = match mine.model_base_url {
         Some(url) => url,
         None => {
             println!("  Adam runs on this computer, with a model you name. No account, and nothing is sent to us.");
@@ -199,11 +138,11 @@ async fn own_model(options: &Options) -> Result<Login, Fault> {
             if typed.is_empty() { OWN.into() } else { typed }
         }
     };
-    let found = Door::look(&checked_url(&address)?, options.issuer.as_deref(), options.client.as_deref()).await?;
+    let found = Door::look(&checked_url(&address)?, options.issuer.as_deref(), options.client_id.as_deref()).await?;
     let LoginKind::Models { .. } = found.kind else {
         return Err(Fault::Failed("An Adam answers there, not a model. Use adam auth login <address> for it.".into()));
     };
-    let mut login = own(&found.url, env("MODEL"), found.account != Account::Open)?;
+    let mut login = own(&found.url, mine.model, found.account != Account::Open)?;
     if let Account::Browser { .. } = found.account {
         login.account = found.account;
     }

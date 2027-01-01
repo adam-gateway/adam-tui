@@ -1,5 +1,6 @@
 //! Adam in the terminal: on this computer, or on your servers.
 mod app;
+mod args;
 mod ask;
 mod auth;
 mod disk;
@@ -8,33 +9,13 @@ mod run;
 mod theme;
 mod ui;
 
+use crate::args::{Cli, Command};
 use adam_tui_core::{Fault, Login, Logins, Target};
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-Adam in the terminal: on this computer, or on your servers.
-
-Usage: adam [options] [message]
-       adam auth <command>     Your logins: login, list, switch, logout
-
-Options:
-  --login <name>   Use this login for now
-  -c, --continue   Go on with the last chat of this folder
-  -h, --help       Show this
-  -V, --version    Show the version
-
-Variables:
-  ADAM_LOGIN       The login to use
-  ADAM_TOKEN       The token for it. It is never saved
-  ADAM_HOME        The folder for settings, keys and chats
-  MODEL_BASE_URL, MODEL, MODEL_API_KEY
-                   A model of your own, with no login
-";
-
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    match start(&args).await {
+    match start(Cli::read()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(fault) => {
             eprintln!("  × {fault}");
@@ -43,36 +24,18 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn start(args: &[String]) -> Result<(), Fault> {
-    if args.first().is_some_and(|a| a == "auth") {
-        return auth::run(&args[1..]).await;
-    }
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let (mut login, mut last, mut words) = (env("ADAM_LOGIN"), false, vec![]);
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "-h" | "--help" if words.is_empty() => {
-                print!("{USAGE}");
-                return Ok(());
-            }
-            "-V" | "--version" if words.is_empty() => {
-                println!("adam {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
-            }
-            "-c" | "--continue" if words.is_empty() => last = true,
-            "--login" if words.is_empty() => login = Some(rest.next().cloned().ok_or_else(|| Fault::Failed("--login needs a name.".into()))?),
-            other if words.is_empty() && other.starts_with('-') => return Err(Fault::Failed(format!("There is no option {other}. See adam --help."))),
-            word => words.push(word.to_owned()),
-        }
+async fn start(cli: Cli) -> Result<(), Fault> {
+    let Cli { command, login, token, last, home, own, message } = cli;
+    if let Some(Command::Auth(what)) = command {
+        return auth::run(what, home, own).await;
     }
     if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         return Err(Fault::Failed("This needs a terminal.".into()));
     }
-    let disk = disk::Disk::open()?;
+    let disk = disk::Disk::open(home)?;
     let vault = disk.vault();
     let mut logins = disk.logins()?;
-    // For one start: what the environment or `--login` names is not written.
+    // For one start: what the command line or the environment names is not written.
     let mut keep = true;
     match login {
         Some(name) => {
@@ -85,14 +48,14 @@ async fn start(args: &[String]) -> Result<(), Fault> {
             keep = false;
         }
         None => {
-            if let Some(own) = run::from_env(&vault)? {
+            if let Some(own) = run::own_login(own, &vault)? {
                 logins = Logins::default();
                 logins.save(own);
                 keep = false;
             }
         }
     }
-    if let (Some(token), Some(name)) = (env("ADAM_TOKEN"), &logins.current) {
+    if let (Some(token), Some(name)) = (token, &logins.current) {
         vault.give(name, token);
     }
     let folder = std::env::current_dir().and_then(|f| f.canonicalize()).map_err(Fault::new)?;
@@ -105,6 +68,6 @@ async fn start(args: &[String]) -> Result<(), Fault> {
             keep = false;
         }
     }
-    let first = (!words.is_empty()).then(|| words.join(" "));
+    let first = (!message.is_empty()).then(|| message.join(" "));
     run::Outside::new(disk, vault, folder, keep).screen(app, first).await
 }

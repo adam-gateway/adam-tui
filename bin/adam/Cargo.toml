@@ -19,6 +19,7 @@ adam-tui-core.workspace = true
 adam-tui-local.workspace = true
 adam-tui-server.workspace = true
 async-trait.workspace = true
+clap.workspace = true
 crossterm.workspace = true
 directories.workspace = true
 futures.workspace = true
