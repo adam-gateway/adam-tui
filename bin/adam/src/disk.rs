@@ -5,6 +5,7 @@ use adam_tui_local::{private_dir, write_private};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -35,9 +36,9 @@ fn write<T: Serialize>(path: &Path, what: &T) -> Result<(), Fault> {
 }
 
 impl Disk {
-    /// `ADAM_HOME` puts everything in one folder.
-    pub fn open() -> Result<Self, Fault> {
-        let (config, data) = match std::env::var_os("ADAM_HOME").filter(|h| !h.is_empty()) {
+    /// `home` puts everything in one folder.
+    pub fn open(home: Option<OsString>) -> Result<Self, Fault> {
+        let (config, data) = match home {
             Some(home) => (PathBuf::from(&home), PathBuf::from(home)),
             None => {
                 let dirs = directories::ProjectDirs::from("", "", "adam-tui")
