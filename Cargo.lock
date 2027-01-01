@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "adam-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "adam-tui-core",
  "adam-tui-local",
@@ -624,8 +624,9 @@ dependencies = [
 
 [[package]]
 name = "adam-tui-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "adam-questions",
  "async-trait",
  "futures-core",
  "serde",
@@ -636,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "adam-tui-local"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "adam-agent-fs",
  "adam-engine",
@@ -657,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "adam-tui-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "a2a-client-lf",
  "a2a-lf",

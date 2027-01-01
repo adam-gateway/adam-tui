@@ -1,9 +1,11 @@
 //! The app without a screen and without a network: what it knows, and what a key or a message changes. What has to happen
 //! outside comes back as [`Do`].
+use crate::ask::{self, Card};
 use crate::auth;
 use crate::disk::Settings;
 use adam_tui_core::{
-    About, Account, Answer, Entry, Event, Fault, How, Log, Login, LoginKind, Logins, Mode, Say, Waits, checked_url, clean, line, needs_yes, scope,
+    About, Account, Answer, Answers, Entry, Event, Fault, How, Log, Login, LoginKind, Logins, Mode, QuestionSet, Say, Waits, checked_url, clean, line,
+    needs_yes, scope,
 };
 use adam_tui_server::{Code, Found};
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers as M};
@@ -66,6 +68,13 @@ pub enum Do {
         run: String,
         call: String,
         answer: Answer,
+    },
+    Choose {
+        chat: String,
+        login: String,
+        at: String,
+        run: String,
+        answers: Answers,
     },
     Reply {
         chat: String,
@@ -214,6 +223,8 @@ pub struct App {
     pub notice: Option<(String, u64)>,
     /// What waits for a place to be ready.
     waiting: Vec<Do>,
+    /// The answers so far, by chat.
+    cards: BTreeMap<String, Card>,
     /// Chats to write to disk.
     pub changed: BTreeSet<String>,
 }
@@ -228,6 +239,7 @@ fn login_of(todo: &Do) -> Option<&str> {
         | Do::Follow { login, .. }
         | Do::Steer { login, .. }
         | Do::Answer { login, .. }
+        | Do::Choose { login, .. }
         | Do::Reply { login, .. }
         | Do::Stop { login, .. } => Some(login),
         _ => None,
@@ -236,9 +248,13 @@ fn login_of(todo: &Do) -> Option<&str> {
 
 fn chat_of(todo: &Do) -> Option<&str> {
     match todo {
-        Do::Say { chat, .. } | Do::Follow { chat, .. } | Do::Steer { chat, .. } | Do::Answer { chat, .. } | Do::Reply { chat, .. } | Do::Stop { chat, .. } => {
-            Some(chat)
-        }
+        Do::Say { chat, .. }
+        | Do::Follow { chat, .. }
+        | Do::Steer { chat, .. }
+        | Do::Answer { chat, .. }
+        | Do::Choose { chat, .. }
+        | Do::Reply { chat, .. }
+        | Do::Stop { chat, .. } => Some(chat),
         _ => None,
     }
 }
@@ -274,6 +290,7 @@ impl App {
             files: vec![],
             notice: None,
             waiting: vec![],
+            cards: BTreeMap::new(),
             changed: BTreeSet::new(),
         }
     }
@@ -457,6 +474,7 @@ impl App {
             }
             Msg::NotAnswered { chat, fault } => {
                 let Some(found) = self.chat_mut(&chat) else { return vec![] };
+                found.log.not_chosen();
                 found.log.note(format!("Your answer did not arrive: {fault}"), true);
                 // Else a yes that this app gives by itself would be tried again and again.
                 found.allowed.clear();
@@ -656,6 +674,11 @@ impl App {
         if matches!(self.over, Over::Chats | Over::Models | Over::Logins) || self.asking() {
             return;
         }
+        if let Some((id, set, mut card)) = self.card() {
+            card.paste(&set, &text);
+            self.cards.insert(id, card);
+            return;
+        }
         self.input.insert_str(self.cursor, &text);
         self.cursor += text.len();
         self.look_at_input();
@@ -676,6 +699,35 @@ impl App {
     /// The card with a yes and a no is on the screen.
     pub fn asking(&self) -> bool {
         !self.instead && self.chat().is_some_and(|c| matches!(c.log.waits, Waits::Yes(_)))
+    }
+
+    /// The questions on the screen, and the answers so far.
+    pub fn card(&self) -> Option<(String, QuestionSet, Card)> {
+        let chat = self.chat()?;
+        let Waits::Asks(set) = &chat.log.waits else { return None };
+        let card = self.cards.get(&chat.id).filter(|c| c.ask == set.ask_id).cloned().unwrap_or_else(|| Card::new(set));
+        Some((chat.id.clone(), set.clone(), card))
+    }
+
+    fn questions_key(&mut self, key: K, ctrl: bool) -> Vec<Do> {
+        let Some((id, set, mut card)) = self.card() else { return vec![] };
+        if self.chat().is_some_and(|c| self.now < c.asked + LOOK_FIRST) {
+            return vec![];
+        }
+        let Some(answers) = card.key(&set, key, ctrl) else {
+            self.cards.insert(id, card);
+            return vec![];
+        };
+        // Kept until Adam has the answer: it is there again when the answer does not arrive.
+        self.cards.insert(id.clone(), card);
+        let now = self.now;
+        let Some(chat) = self.chat_mut(&id) else { return vec![] };
+        let (Some(at), Some(run)) = (chat.at.clone(), chat.run.clone()) else { return vec![] };
+        chat.log.chose(ask::told(&set, &answers));
+        (chat.live, chat.since) = (true, now);
+        let todo = Do::Choose { chat: id, login: chat.login.clone(), at, run, answers };
+        self.scroll = 0;
+        self.at_place(todo)
     }
 
     /// The answers on the card. Arguments that are not shown whole get no yes for the whole chat.
@@ -707,6 +759,9 @@ impl App {
         if let Over::Flow { .. } = self.over {
             return self.flow_key(key.code);
         }
+        if ctrl && matches!(key.code, K::Char('u' | 'w' | 'j')) && self.over == Over::None && self.card().is_some() {
+            return self.questions_key(key.code, true);
+        }
         if ctrl && let K::Char(c) = key.code {
             let command = match c {
                 'n' => "/new",
@@ -717,7 +772,7 @@ impl App {
                 'e' => "/all",
                 't' => "/theme",
                 'p' => {
-                    if !self.asking() {
+                    if !self.asking() && self.card().is_none() {
                         self.set_input("/");
                         self.look_at_input();
                     }
@@ -768,6 +823,9 @@ impl App {
         }
         if self.asking() {
             return self.card_key(key.code);
+        }
+        if self.card().is_some() {
+            return self.questions_key(key.code, false);
         }
         self.input_key(key)
     }
@@ -1165,6 +1223,27 @@ mod tests {
     }
     fn is_yes(todo: &[Do]) -> bool {
         matches!(todo, [Do::Answer { answer: Answer::Yes, .. }])
+    }
+
+    #[test]
+    fn a_question_set_is_answered_with_the_keys_and_comes_back_when_it_is_lost() {
+        let (mut app, id, _) = asked("x", false);
+        let set = crate::ask::tests::set();
+        app.input = "half a thought".into();
+        app.hear(Msg::Event { chat: id.clone(), event: Event::Asks(set.clone()) });
+        assert!(press(&mut app, K::Char('1')).is_empty() && app.card().unwrap().2.at == 0, "a key that was already on its way");
+        app.now += LOOK_FIRST;
+        press(&mut app, K::Char('1'));
+        app.paste("Notes");
+        press(&mut app, K::Enter);
+        let todo = press(&mut app, K::Enter);
+        assert!(matches!(&todo[..], [Do::Choose { run, answers, .. }] if run == "r" && answers.answers.len() == 3));
+        assert!(app.card().is_none() && matches!(app.chat().unwrap().log.entries.last(), Some(Entry::Asked(rows)) if rows[1].1 == "Notes"));
+        assert_eq!(app.input, "half a thought");
+        let todo = app.hear(Msg::NotAnswered { chat: id.clone(), fault: Fault::Failed("no line".into()) });
+        assert!(matches!(&todo[..], [Do::Follow { .. }]));
+        app.hear(Msg::Event { chat: id, event: Event::Asks(set) });
+        assert!(app.card().unwrap().2.at == 2 && !app.chat().unwrap().log.entries.iter().any(|e| matches!(e, Entry::Asked(_))));
     }
 
     #[test]

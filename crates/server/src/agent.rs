@@ -5,7 +5,7 @@ use a2a::{A2AError, CancelTaskRequest, GetTaskRequest, Message, SendMessageConfi
 use a2a_client::jsonrpc::JsonRpcTransport;
 use a2a_client::middleware::CallInterceptor;
 use a2a_client::{A2AClient, ServiceParams, Transport};
-use adam_tui_core::{About, Answer, Event, Events, Fault, Keys, Model, Place, Say, checked_url, line};
+use adam_tui_core::{About, Answer, Answers, Event, Events, Fault, Keys, Model, Place, Say, checked_url, line};
 use async_trait::async_trait;
 use futures::{StreamExt as _, stream::BoxStream};
 use serde_json::Value;
@@ -224,6 +224,10 @@ impl Place for Server {
 
     async fn reply(&self, chat: &str, run: &str, text: &str) -> Result<Events, Fault> {
         self.send(wire::words_to(chat, run, text, &self.active), Some(run)).await
+    }
+
+    async fn choose(&self, chat: &str, run: &str, answers: Answers) -> Result<Events, Fault> {
+        self.send(wire::chosen(chat, run, &answers, &self.active)?, Some(run)).await
     }
 
     async fn stop(&self, run: &str) -> Result<(), Fault> {

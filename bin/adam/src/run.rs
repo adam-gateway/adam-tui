@@ -115,6 +115,10 @@ impl Outside {
                 let place = place!(login, chat);
                 self.events(chat, unanswered, async move { place.reply(&at, &run, &text).await });
             }
+            Do::Choose { chat, login, at, run, answers } => {
+                let place = place!(login, chat);
+                self.events(chat, unanswered, async move { place.choose(&at, &run, answers).await });
+            }
             Do::Steer { chat, login, at, run, text } => {
                 let place = place!(login, chat);
                 let to = self.to.clone();

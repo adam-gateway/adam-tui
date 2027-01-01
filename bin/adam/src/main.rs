@@ -1,5 +1,6 @@
 //! Adam in the terminal: on this computer, or on your servers.
 mod app;
+mod ask;
 mod auth;
 mod disk;
 mod pip;

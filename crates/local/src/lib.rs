@@ -13,7 +13,7 @@ use adam_engine::{ConversationId, Decision, Engine, EngineError, EngineEvent, Ru
 use adam_model_openai::{OpenAiCompatible, OpenAiConfig};
 use adam_model_responses::{ResponsesClient, ResponsesConfig};
 use adam_store_sqlite::SqliteStore;
-use adam_tui_core::{About, Answer, Approval, Event, Events, Fault, Keys, Mode, Model, Place, Say, Step, StepState, Wire, clean, line};
+use adam_tui_core::{About, Answer, Answers, Approval, Event, Events, Fault, Keys, Mode, Model, Place, Say, Step, StepState, Wire, clean, line};
 use async_trait::async_trait;
 use futures::StreamExt as _;
 use rules::Rules;
@@ -168,7 +168,7 @@ impl Here {
                         step.output = None;
                     }
                     let last = event.is_last();
-                    if last && !matches!(event, Event::Asked(_) | Event::Question(_)) {
+                    if last && !matches!(event, Event::Asked(_) | Event::Question(_) | Event::Asks(_)) {
                         for (_, (mut step, work)) in helpers.drain() {
                             if !work.is_finished() {
                                 work.abort();
@@ -249,7 +249,10 @@ fn rest(info: RunInfo, rules: &Rules) -> Option<Event> {
         RunState::Done => Event::Done(info.output.unwrap_or_default()),
         RunState::Failed => Event::Failed(info.error.unwrap_or_default()),
         RunState::Cancelled => Event::Stopped,
-        RunState::Waiting => Event::Question(info.question.unwrap_or_default()),
+        RunState::Waiting => match info.questions {
+            Some(set) => Event::asks(set),
+            None => Event::Question(info.question.unwrap_or_default()),
+        },
         RunState::AwaitingApproval => Event::Asked(approval(info.approval?, rules)),
         _ => return None,
     })
@@ -302,7 +305,7 @@ fn translate(said: EngineEvent, rules: &Rules) -> Vec<Event> {
         },
         EngineEvent::Snapshot(info) | EngineEvent::Ended(info) => rest(info, rules).into_iter().collect(),
         EngineEvent::ApprovalAsked(ask) => vec![Event::Asked(approval(ask, rules))],
-        EngineEvent::QuestionsAsked(_) => vec![],
+        EngineEvent::QuestionsAsked(set) => vec![Event::asks(set)],
         _ => vec![],
     }
 }
@@ -359,6 +362,13 @@ impl Place for Here {
     async fn reply(&self, _chat: &str, run: &str, text: &str) -> Result<Events, Fault> {
         let run = Self::run(run)?;
         self.engine.answer(run, adam_engine::Say::new(text)).await.map_err(fault)?;
+        self.listen(run).await
+    }
+
+    async fn choose(&self, _chat: &str, run: &str, answers: Answers) -> Result<Events, Fault> {
+        let run = Self::run(run)?;
+        let ask = answers.ask_id.clone();
+        self.engine.answer_questions(run, &ask, answers).await.map_err(fault)?;
         self.listen(run).await
     }
 
