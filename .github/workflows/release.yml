@@ -1,0 +1,164 @@
+# A release starts by itself: once main holds a version in Cargo.toml that is not released yet, this builds it for every
+# system and publishes it on the GitHub page. To release, raise `version` in Cargo.toml.
+#
+# The files wait in a draft release, never as artifacts. Nobody sees the draft until every system is built and the
+# checksums are signed. A run that failed is started again, and fills the same draft.
+#
+# Check a download, with SHA256SUMS and SHA256SUMS.sigstore.json beside it:
+#   cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+#     --certificate-identity https://github.com/adam-gateway/adam-tui/.github/workflows/release.yml@refs/heads/main \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com && sha256sum --check --ignore-missing SHA256SUMS
+name: Release
+on:
+  push:
+    branches: [main]
+  # A pull request that may change what is built is built as well, and nothing is published.
+  pull_request:
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/release.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  GH_REPO: ${{ github.repository }}
+jobs:
+  check:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "adam-tui") | .version')
+          test -n "$version"
+          # Only a published release has its tag.
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq '.[].ref')
+          new=true
+          if printf '%s\n' "$tags" | grep -Fxq "refs/tags/v$version"; then new=false; fi
+          echo "version $version, new: $new"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+  draft:
+    needs: [check, version]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          set -eu
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --target "$GITHUB_SHA"
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Adam in the terminal ${TAG#v}" --generate-notes
+          fi
+
+  build:
+    name: ${{ matrix.name }}
+    needs: [version, draft]
+    if: ${{ !cancelled() && needs.version.outputs.new == 'true' && (needs.draft.result == 'success' || github.event_name == 'pull_request') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { name: macos-arm64, runner: macos-26, target: aarch64-apple-darwin }
+          - { name: macos-x64, runner: macos-26-intel, target: x86_64-apple-darwin }
+          - { name: windows-x64, runner: windows-2025, target: x86_64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          echo "CC_$(echo "$TARGET" | tr - _)=musl-gcc" >> "$GITHUB_ENV"
+      # The program brings its C library, and the assembler is not there.
+      - if: runner.os == 'Windows'
+        run: |
+          echo "RUSTFLAGS=-Ctarget-feature=+crt-static" >> "$GITHUB_ENV"
+          echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+      - run: rustup target add "$TARGET"
+      - run: cargo build --release --locked -p adam-tui --target "$TARGET"
+      - name: It starts, and it is packed
+        env:
+          NAME: adam-${{ matrix.name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          COPYFILE_DISABLE: "1" # no extra files of macOS
+        run: |
+          set -eu
+          exe=adam
+          if [ "$RUNNER_OS" = Windows ]; then exe=adam.exe; fi
+          mkdir stage
+          cp "target/$TARGET/release/$exe" LICENSE-MIT LICENSE-APACHE stage/
+          test "$("stage/$exe" --version | tr -d '\r')" = "adam $VERSION"
+          ADAM_HOME="$RUNNER_TEMP/home" "stage/$exe" auth list
+          cd stage
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "../$NAME.zip" ./*
+          else
+            tar -czf "../$NAME.tar.gz" ./*
+          fi
+      # Only this step has the key that can write.
+      - if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: gh release upload "$TAG" adam-"${{ matrix.name }}".* --clobber
+
+  publish:
+    needs: [version, build]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          set -eu
+          mkdir files
+          cd files
+          gh release download "$TAG" --pattern 'adam-*'
+          test "$(find . -type f | wc -l)" -eq 5
+          sha256sum adam-* | tee SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          gh release upload "$TAG" SHA256SUMS SHA256SUMS.sigstore.json --clobber
+          gh release edit "$TAG" --draft=false --latest

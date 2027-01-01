@@ -236,7 +236,7 @@ impl Ui<'_> {
 
     fn foot(&mut self, chat: Option<&Chat>) {
         let y = self.h - 1;
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = std::env::home_dir().unwrap_or_default().display().to_string();
         let folder = chat.map_or(&self.app.folder, |c| &c.folder).display().to_string();
         let folder = match folder.strip_prefix(&home) {
             Some(rest) if !home.is_empty() => format!("~{rest}"),
